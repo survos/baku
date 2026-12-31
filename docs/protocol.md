@@ -95,6 +95,12 @@ The session socket also accepts binary frames, detected by a `BKU1` preface:
   `SCM_RIGHTS`, topics (scene, animation timeline, progressive Cycles frames as QOI, farm watch, logs, extension
   state) and actor roles (animator, agent, system).
 
+Scene changes: 0.7.5 runs JavaScript through `script.run`; dev drops `script.run` and runs Blood through
+`program.run` (`code`, `path` or a trusted `plugin`, plus `args`, `inputs` and optional post-render previews). The
+session compiles `code` and `path` itself, so `program.run` works over the JSON socket with no `ba` in between.
+REMOTE-EDIT.md's edit operations are something else: they change a published project's cut (pick a take, flag a
+retake, add a take, build), through the farm broker, not the 3D scene.
+
 This library speaks JSON, because on 0.7.5 only JSON reaches every command. The DTOs in `survos/baku-contracts`
 describe the objects, not the wire, so a binary transport can sit behind them later without changing callers.
 

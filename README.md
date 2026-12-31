@@ -9,6 +9,7 @@ No framework needed. For Symfony, install `survos/baku-bundle`. The objects on t
 
 ```php
 use Survos\Baku\Baku;
+use Survos\BakuContracts\Request\ProgramRunRequest;
 use Survos\BakuContracts\Request\RenderFrameRequest;
 
 $baku = new Baku(home: getenv('BAKU_HOME') ?: null);     // or null for `ba` on PATH and ~/.baku
@@ -23,9 +24,33 @@ foreach ($baku->socket()->deltas('s1') as [$delta, $meshes]) {
 }
 ```
 
+## Changing the scene: JavaScript on 0.7.5, Blood on dev
+
+The live scene changes through one command per Baku version, over the same socket. `session.save` writes it to a
+`.blend` (`copy: true` keeps the open file current).
+
+```php
+// Baku 0.7.5: JavaScript (Psychoscript) with bpy's D and C.
+$baku->script('s1', 'D.objects["Ball"].location.z = 2');
+
+// Baku dev: a Blood program, compiled by the session and cached by source hash. Arguments reach it through
+// baku.arg_f32 / arg_str / arg_u32 / arg_i32 / arg_bool, so changing them doesn't recompile.
+$src = <<<'BLOOD'
+pub fn run(s: baku.Scene) needs { baku.Baku } fails { baku.BaError } {
+    let _ = s.sphere("Probe", 0.3, 32)?.at(baku.arg_f32("x", 0.0), 0.0, 2.0)?
+}
+BLOOD;
+$r = $baku->program('s1', $src, ['x' => 1.5]);       // ProgramResult: ok, cacheHit, compileMs, execMs, stdout, previews
+$baku->program('s1', new ProgramRunRequest(path: '/abs/scene.blood', render: '/abs/out/check.png'));
+```
+
+Each version refuses the other's command with `UNKNOWN_COMMAND`. A Blood compile error is a `BakuError` with code
+`SCRIPT_ERROR` and the line and column. On Tumble (dev build febb7509) the first compile took 1.6 s and a cached run
+about 250 ms over the socket, 0.5 ms of it the program itself.
+
 | Class | What |
 |---|---|
-| `Baku` | Any command. Running sessions go to the socket, the rest (and `session.open`, `reset`, `shutdown`) to `ba`. `check()` runs `scene.validate` and `scene.lint` without throwing on failed checks. `renderFrame()` / `renderFrames()` insist on absolute paths. |
+| `Baku` | Any command. Running sessions go to the socket, the rest (and `session.open`, `reset`, `shutdown`) to `ba`. `check()` runs `scene.validate` and `scene.lint` without throwing on failed checks. `renderFrame()` / `renderFrames()` insist on absolute paths. `script()` runs JavaScript (0.7.5), `program()` Blood (dev). `inventory()` lists what the open scene holds, in the same shape `survos/blend` reads from a file. |
 | `BakuSocket` | The socket itself: `call()`, `send(dto)`, `watch()` / `deltas()`, `snapshot()`, `setFrame()`, `playbackPack()`. Never puts the token in a message. |
 | `SceneState` | Applies a snapshot and its deltas, and says what was added, changed and removed. |
 | `BakuError`, `BakuUnreachable` | A command that failed (code, message, fix hint); a session with no socket right now. |

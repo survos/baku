@@ -48,6 +48,68 @@ final class BakuTest extends TestCase
         self::assertSame('none', $sent['attach']);
     }
 
+    public function testProgramSendsBloodWithArgsAndDecodesTheResult(): void
+    {
+        $sent = null;
+        $cmd = null;
+        $baku = new Baku('/opt/baku', '/tmp', function (array $c) use (&$sent, &$cmd) {
+            $cmd = $c;
+            $sent = json_decode(end($c), true);
+
+            return [0, '{"ok":true,"backend":"direct-engine","cache_hit":true,"compile_ms":0.05,"dlopen_exec_ms":0.5,"previews":["/x/a.png"],"stdout":"hi"}'."\n", ''];
+        });
+        $r = $baku->program('s', 'pub fn run(s: baku.Scene) {}', ['x' => 1.5, 'loop' => true]);
+        self::assertContains('program.run', $cmd);
+        self::assertSame('pub fn run(s: baku.Scene) {}', $sent['code']);
+        self::assertSame(['x=1.5', 'loop=true'], $sent['args']);
+        self::assertArrayNotHasKey('path', $sent);
+        self::assertTrue($r->ok);
+        self::assertTrue($r->cacheHit);
+        self::assertSame(0.5, $r->execMs);
+        self::assertSame(['/x/a.png'], $r->previews);
+        self::assertSame('hi', $r->stdout);
+    }
+
+    public function testInventoryMapsASessionIntoTheContracts(): void
+    {
+        $raw = ['source' => '/w/stage.blend', 'datablocks' => [
+            ['id_type' => 'OBJECT', 'name' => 'Crate', 'library' => 'props.blend', 'users' => 1],
+            ['id_type' => 'MESH', 'name' => 'Crate', 'library' => 'props.blend', 'users' => 1],
+            ['id_type' => 'CAMERA', 'name' => 'Front', 'library' => null, 'users' => 2],
+            ['id_type' => 'SCREEN', 'name' => 'Layout', 'library' => null, 'users' => 1],
+        ], 'libraries' => [['name' => 'props.blend', 'path' => '//props.blend']],
+            'images' => [['name' => 'Poster', 'path' => '//textures/poster.png', 'source' => 'FILE', 'packed' => false, 'library' => null]],
+            'collections' => [['name' => 'Props', 'objects' => ['Crate'], 'children' => [], 'library' => 'props.blend']],
+            'objects' => [['name' => 'Crate', 'type' => 'MESH', 'data' => ['MESH', 'Crate'], 'parent' => null, 'location' => [1, -0.0, 0.5],
+                'rotation' => [0, 0, 0], 'scale' => [2, 2, 2], 'materials' => ['Wood'], 'library' => 'props.blend']],
+            'scenes' => [['name' => 'Scene', 'frame_start' => 1, 'frame_end' => 48, 'fps' => 30, 'camera' => 'Front',
+                'collection' => ['name' => 'Scene', 'objects' => ['Front'], 'children' => ['Props'], 'library' => null]]],
+        ];
+        $baku = new Baku('/opt/baku', '/tmp', function (array $c) use ($raw) {
+            return \in_array('session.info', $c, true)
+                ? [0, '{"blender_version":"5.3.0"}', '']
+                : [0, json_encode(['result' => $raw]), ''];
+        });
+        $inv = $baku->inventory('s');
+        self::assertSame('5.3', $inv->blenderVersion);
+        self::assertSame(['Camera' => 1, 'Mesh' => 1, 'Object' => 1], $inv->counts);
+        self::assertSame(['ME:Crate', 'OB:Crate'], $inv->libraries[0]->linked);
+        self::assertFalse($inv->libraries[0]->found);
+        self::assertSame('ME:Crate', $inv->objects[0]->data);
+        self::assertSame([1.0, 0.0, 0.5], $inv->objects[0]->location);
+        self::assertSame(2, $inv->datablocks[2]->users);
+        self::assertSame('Front', $inv->scenes[0]->camera);
+        self::assertSame(['Props'], $inv->scenes[0]->collection?->children);
+        self::assertTrue($inv->images[0]->isMissing());
+    }
+
+    public function testProgramRefusesTwoSources(): void
+    {
+        $baku = new Baku('/opt/baku', '/tmp', fn () => self::fail('nothing should be sent'));
+        $this->expectException(\InvalidArgumentException::class);
+        $baku->program('s', new \Survos\BakuContracts\Request\ProgramRunRequest(code: 'x', path: '/a.blood'));
+    }
+
     public function testFramesRenderInOneScriptWithQualitySetOnce(): void
     {
         $cmd = null;

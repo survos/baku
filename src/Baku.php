@@ -4,6 +4,17 @@ declare(strict_types=1);
 
 namespace Survos\Baku;
 
+use Survos\BakuContracts\Hydrator;
+use Survos\BakuContracts\Inventory\Collection;
+use Survos\BakuContracts\Inventory\Datablock;
+use Survos\BakuContracts\Inventory\IdCode;
+use Survos\BakuContracts\Inventory\Image;
+use Survos\BakuContracts\Inventory\Inventory;
+use Survos\BakuContracts\Inventory\Library;
+use Survos\BakuContracts\Inventory\ObjectEntry;
+use Survos\BakuContracts\Inventory\SceneEntry;
+use Survos\BakuContracts\ProgramResult;
+use Survos\BakuContracts\Request\ProgramRunRequest;
 use Survos\BakuContracts\SessionEntry;
 use Survos\BakuContracts\SessionId;
 use Symfony\Component\Process\Process;
@@ -230,6 +241,96 @@ final class Baku
     }
 
     /**
+     * program.run (Baku dev): compile a Blood program and run it in place on the session's live scene. Pass Blood
+     * source, or a ProgramRunRequest for a .blood file, inputs or previews. $args (key=value, or a map) reach the
+     * program through baku.arg_*, so one compiled program serves many calls. The scene changes in memory; save it
+     * with session.save. Baku 0.7.5 has no program.run (UNKNOWN_COMMAND); use script() there.
+     *
+     * @param array<string, scalar> $args
+     */
+    public function program(string $session, string|ProgramRunRequest $program, array $args = [], float $timeout = 900): ProgramResult
+    {
+        $request = \is_string($program) ? new ProgramRunRequest(code: $program) : $program;
+        if ([] !== $args) {
+            $request = $request->withArgs($args);
+        }
+        if (!$request->hasOneSource()) {
+            throw new \InvalidArgumentException('program.run takes exactly one of code, path or plugin.');
+        }
+
+        return ProgramResult::fromArray($this->call($session, Hydrator::command($request), Hydrator::toWire($request), $timeout));
+    }
+
+    /**
+     * What the open scene holds, in the same shape survos/blend reads from a .blend file: data blocks by type (with
+     * user counts, which a file doesn't keep), linked libraries and whether their files exist, images, collections,
+     * objects with their transforms now (animation at the current frame applied) and scenes. Linked data appears
+     * in full, as Blender loaded it.
+     *
+     * Baku 0.7.5 (script.run). The dev build has no script.run and needs a Blood version (not written yet).
+     */
+    public function inventory(string $session, bool $includeUi = false): Inventory
+    {
+        $raw = self::result($this->call($session, 'script.run', ['code' => self::INVENTORY], 300));
+        $version = $this->call($session, 'session.info')['blender_version'] ?? null;
+        $source = (string) ($raw['source'] ?? '');
+        $dir = \dirname($source);
+
+        $datablocks = $counts = $linked = [];
+        foreach ($raw['datablocks'] ?? [] as $d) {
+            $code = IdCode::fromIdType((string) $d['id_type']);
+            $type = IdCode::type($code);
+            if ('Library' === $type || (!$includeUi && \in_array($type, IdCode::UI_TYPES, true))) {
+                continue;
+            }
+            $datablocks[] = new Datablock($type, $code, (string) $d['name'], $d['library'] ?? null, $d['users'] ?? null);
+            $counts[$type] = ($counts[$type] ?? 0) + 1;
+            if (null !== ($d['library'] ?? null)) {
+                $linked[$d['library']][] = $code.':'.$d['name'];
+            }
+        }
+        ksort($counts);
+        $libraries = array_map(static function (array $l) use ($dir, $linked) {
+            $resolved = IdCode::resolve((string) $l['path'], $dir);
+
+            $keys = $linked[$l['name']] ?? [];
+            sort($keys);
+
+            return new Library((string) $l['name'], (string) $l['path'], $resolved, null === $resolved ? null : is_file($resolved), $keys);
+        }, $raw['libraries'] ?? []);
+        $images = array_map(static function (array $i) use ($dir) {
+            $resolved = IdCode::resolve((string) $i['path'], $dir);
+            $found = null === $resolved || 'GENERATED' === $i['source'] ? null : is_file($resolved);
+
+            return new Image((string) $i['name'], (string) $i['path'], $i['source'] ?? null, (bool) $i['packed'], $resolved, $found, $i['library'] ?? null);
+        }, $raw['images'] ?? []);
+        $round = static fn (array $v) => array_map(static fn ($f) => 0.0 == $f ? 0.0 : round((float) $f, 6), $v);
+        $objects = array_map(static fn (array $o) => new ObjectEntry(
+            name: (string) $o['name'],
+            type: (string) $o['type'],
+            data: null === $o['data'] ? null : IdCode::fromIdType((string) $o['data'][0]).':'.$o['data'][1],
+            parent: $o['parent'] ?? null,
+            location: $round($o['location']),
+            rotation: $round($o['rotation']),
+            scale: $round($o['scale']),
+            materials: $o['materials'] ?? [],
+            library: $o['library'] ?? null,
+        ), $raw['objects'] ?? []);
+
+        return new Inventory(
+            source: $source,
+            blenderVersion: null === $version ? null : implode('.', \array_slice(explode('.', (string) $version), 0, 2)),
+            counts: $counts,
+            libraries: $libraries,
+            scenes: array_map(static fn (array $s) => Hydrator::hydrate(SceneEntry::class, $s), $raw['scenes'] ?? []),
+            collections: array_map(static fn (array $c) => new Collection(...$c), $raw['collections'] ?? []),
+            objects: $objects,
+            images: $images,
+            datablocks: $datablocks,
+        );
+    }
+
+    /**
      * A script.run answer's value. Over Baku's inline limit the value is not in `result` but written to the JSON file
      * named by `result_file`.
      */
@@ -306,6 +407,37 @@ final class Baku
 
         return $params + ['attach' => 'none'];
     }
+
+    /** Psychoscript for inventory(): plain data, shaped like the Inventory DTO. */
+    private const INVENTORY = <<<'JS'
+const KINDS = ['actions', 'armatures', 'cache_files', 'cameras', 'collections', 'curves', 'fonts', 'grease_pencils',
+  'hair_curves', 'images', 'lattices', 'lights', 'lightprobes', 'linestyles', 'masks', 'materials', 'meshes', 'metaballs',
+  'movieclips', 'node_groups', 'objects', 'particles', 'pointclouds', 'scenes', 'shape_keys', 'sounds', 'speakers',
+  'texts', 'textures', 'volumes', 'worlds'];
+const lib = id => id && id.library ? id.library.name : null;
+const names = list => [...list].map(x => x.name);
+const coll = c => ({name: c.name, objects: names(c.objects), children: names(c.children), library: lib(c)});
+const out = {source: D.filepath, blender_version: null, datablocks: [], libraries: [], scenes: [], collections: [], objects: [], images: []};
+for (const k of KINDS) {
+  const list = D[k];
+  if (!list) continue;
+  for (const id of list) out.datablocks.push({id_type: id.id_type, name: id.name, library: lib(id), users: id.users});
+}
+for (const l of D.libraries) out.libraries.push({name: l.name, path: l.filepath});
+for (const c of D.collections) out.collections.push(coll(c));
+for (const o of D.objects) out.objects.push({
+  name: o.name, type: o.type, data: o.data ? [o.data.id_type, o.data.name] : null, parent: o.parent ? o.parent.name : null,
+  location: [...o.location], rotation: [...o.rotation_euler], scale: [...o.scale],
+  materials: [...o.material_slots].map(s => s.material ? s.material.name : null).filter(n => n !== null), library: lib(o)});
+for (const i of D.images) out.images.push({name: i.name, path: i.filepath, source: i.source, packed: !!i.packed_file || i.packed_files.length > 0, library: lib(i)});
+for (const s of D.scenes) out.scenes.push({
+  name: s.name, frame_start: s.frame_start, frame_end: s.frame_end, fps: s.render.fps / s.render.fps_base,
+  width: Math.round(s.render.resolution_x * s.render.resolution_percentage / 100),
+  height: Math.round(s.render.resolution_y * s.render.resolution_percentage / 100),
+  camera: s.camera ? s.camera.name : null, world: s.world ? s.world.name : null, engine: s.render.engine,
+  collection: Object.assign(coll(s.collection), {name: s.name, library: null})});
+return out;
+JS;
 
     private const FRAMES = <<<'JS'
         const i = C.scene.render.image_settings, was = i.quality;

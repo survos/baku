@@ -275,4 +275,30 @@ final class BakuTest extends TestCase
             @rmdir($dir);
         }
     }
+
+    public function testHoldStartsASessionThatIsNotRunning(): void
+    {
+        $dir = sys_get_temp_dir().'/baku-test-new-'.getmypid();
+        @mkdir($dir);
+        $blend = "$dir/scene.blend";
+        file_put_contents($blend, 'one');
+        $blend = realpath($blend);
+        $calls = [];
+        $baku = new Baku(null, '/tmp', function (array $cmd) use (&$calls, $blend) {
+            $calls[] = $cmd[3];
+            if ('session.info' === $cmd[3]) { // Baku dev: read-only queries never start a daemon
+                return [1, '', json_encode(['ok' => false, 'error' => ['code' => 'NOT_FOUND', 'message' => "session 's' is not running"]])];
+            }
+
+            return [0, json_encode(['path' => $blend]), ''];
+        });
+        try {
+            self::assertTrue($baku->hold('s', $blend));
+            self::assertSame(['session.info', 'session.open'], $calls);
+        } finally {
+            @unlink($blend);
+            @unlink("$blend.baku");
+            @rmdir($dir);
+        }
+    }
 }

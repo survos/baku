@@ -198,7 +198,8 @@ final class Baku
 
     /**
      * Have the session hold $blend, opening it only when the session holds another file or the file changed on disk
-     * since this client opened it (a new bake). The stamp of the open is kept next to the file.
+     * since this client opened it (a new bake). The stamp of the open is kept next to the file. A session that isn't
+     * running is started by the open.
      *
      * @return bool whether it was (re)opened
      */
@@ -207,7 +208,16 @@ final class Baku
         $blend = realpath($blend) ?: $blend;
         $stamp = $blend.'.baku';
         $now = ['session' => $session, 'size' => filesize($blend), 'mtime' => filemtime($blend)];
-        $info = $this->call($session, 'session.info');
+        try {
+            $info = $this->call($session, 'session.info');
+        } catch (BakuError $e) {
+            // Baku dev never starts a session for a read-only query, as 0.7.5 did: a session that isn't running
+            // holds nothing yet, and session.open below starts it.
+            if ('NOT_FOUND' !== $e->bakuCode) {
+                throw $e;
+            }
+            $info = [];
+        }
         $was = is_file($stamp) ? json_decode((string) file_get_contents($stamp), true) : null;
         if (($info['filepath'] ?? '') === $blend && $was === $now) {
             return false;

@@ -274,6 +274,11 @@ final class BakuSocket
         $buf = '';
         $heard = microtime(true);
         while (\strlen($buf) < $n) {
+            // Checked on every pass, not only when a read comes back empty: a busy session sends a keepalive every
+            // 200 ms, so a reader that waits for silence before looking at the clock never times out.
+            if (null !== $deadline && microtime(true) > $deadline) {
+                throw new BakuError($command, 'TIMEOUT', 'no answer in time; the session may still be working on it');
+            }
             $chunk = fread($s, min(1 << 20, $n - \strlen($buf)));
             if (false !== $chunk && '' !== $chunk) {
                 $buf .= $chunk;
@@ -287,11 +292,7 @@ final class BakuSocket
 
                 throw new BakuError($command, 'NO_REPLY', 'the session closed the connection mid-reply; a command that changes the scene may or may not have run');
             }
-            $now = microtime(true);
-            if (null !== $deadline && $now > $deadline) {
-                throw new BakuError($command, 'TIMEOUT', 'no answer in time; the session may still be working on it');
-            }
-            if ($now - $heard > self::SILENCE) {
+            if (microtime(true) - $heard > self::SILENCE) {
                 throw new BakuError($command, 'NO_REPLY', sprintf('the session went silent for %d s', self::SILENCE));
             }
         }

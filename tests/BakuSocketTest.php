@@ -89,6 +89,21 @@ final class BakuSocketTest extends TestCase
         (new BakuSocket($this->root))->call('s1', 'render.frame', [], 1.5);
     }
 
+    public function testTimeoutFiresWhileKeepalivesKeepArriving(): void
+    {
+        // A busy session sends a keepalive every 200 ms for as long as it works: the limit counts from the call's
+        // start, not from the last frame heard.
+        $this->serve([array_merge(...array_fill(0, 20, [['json' => ['keepalive' => true]], ['sleep' => 0.2]]))]);
+        $t = microtime(true);
+        try {
+            (new BakuSocket($this->root))->call('s1', 'scene.lint', [], 1.0);
+            self::fail('expected a timeout');
+        } catch (BakuError $e) {
+            self::assertStringContainsString('TIMEOUT', $e->getMessage());
+        }
+        self::assertLessThan(2.0, microtime(true) - $t);
+    }
+
     public function testWatchYieldsTheSnapshotWithItsMeshesThenDeltas(): void
     {
         $mesh = pack('VV', 3, 1).str_repeat("\0", 36 + 36 + 12 + 1);

@@ -1,0 +1,42 @@
+{
+    "name": "survos/baku",
+    "type": "library",
+    "description": "PHP client for Baku, the warm headless Blender: commands, live scene watching, seeks and playback packs over a session's own socket, with the ba CLI for session lifecycle.",
+    "license": "MIT",
+    "keywords": [
+        "baku",
+        "blender",
+        "headless",
+        "3d",
+        "render",
+        "rpc"
+    ],
+    "homepage": "https://github.com/anomalyco/baku",
+    "autoload": {
+        "psr-4": {
+            "Survos\\Baku\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Survos\\Baku\\Tests\\": "tests/"
+        }
+    },
+    "require": {
+        "php": "^8.4",
+        "ext-json": "*",
+        "survos/baku-contracts": "^2.47",
+        "symfony/process": "^7.4 || ^8.0"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^12.0 || ^13.0"
+    },
+    "suggest": {
+        "survos/baku-bundle": "Symfony configuration from survos_baku.yaml, plus baku:sessions, baku:call and baku:watch commands"
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}

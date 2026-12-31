@@ -57,7 +57,9 @@ final class Baku
         if ('' === $this->runtime) {
             $this->runtime = null;
         }
-        $this->socket = $socket ?? ($useSocket && null === $runner ? new BakuSocket($this->runtimeDir()) : null);
+        // $useSocket decides, even when a socket is handed in: a container passes one whose flag is only known at runtime
+        // (%env(bool:BAKU_SOCKET)%). A test's fake runner turns the default socket off.
+        $this->socket = $useSocket ? ($socket ?? (null === $runner ? new BakuSocket($this->runtimeDir()) : null)) : null;
         $this->runner = $runner ?? function (array $cmd, array $env, float $timeout): array {
             $p = new Process([...self::CLOSE_FDS, ...$cmd], $this->cwd, $env, null, $timeout);
             $p->run();
@@ -205,12 +207,13 @@ final class Baku
         return true;
     }
 
-    /** script.run with inline code and return its value (Baku 0.7.x: Psychoscript; Blood builds: `ba run`). */
+    /**
+     * script.run with inline code and return its value (Baku 0.7.x: Psychoscript; Blood builds: `ba run`), read from
+     * result_file when it is over Baku's inline limit.
+     */
     public function script(string $session, string $code, array $params = [], float $timeout = 600): mixed
     {
-        $r = $this->call($session, 'script.run', ['code' => $code] + ([] === $params ? [] : ['params' => $params]), $timeout);
-
-        return $r['result'] ?? null;
+        return self::result($this->call($session, 'script.run', ['code' => $code] + ([] === $params ? [] : ['params' => $params]), $timeout));
     }
 
     /**
@@ -222,10 +225,23 @@ final class Baku
      */
     public function run(string $session, string $path, string $root, array $modulePaths, array $params = [], float $timeout = 900): mixed
     {
-        $r = $this->call($session, 'script.run', ['path' => $path, 'root' => $root, 'module_paths' => array_values(array_unique($modulePaths)),
-            'timeout_ms' => (int) ($timeout * 1000)] + ([] === $params ? [] : ['params' => $params]), $timeout + 60);
+        return self::result($this->call($session, 'script.run', ['path' => $path, 'root' => $root, 'module_paths' => array_values(array_unique($modulePaths)),
+            'timeout_ms' => (int) ($timeout * 1000)] + ([] === $params ? [] : ['params' => $params]), $timeout + 60));
+    }
+
+    /**
+     * A script.run answer's value. Over Baku's inline limit the value is not in `result` but written to the JSON file
+     * named by `result_file`.
+     */
+    private static function result(array $r): mixed
+    {
         if (null === ($r['result'] ?? null) && isset($r['result_file'])) {
-            return json_decode((string) file_get_contents($r['result_file']), true, flags: \JSON_THROW_ON_ERROR);
+            $json = @file_get_contents((string) $r['result_file']);
+            if (false === $json) {
+                throw new BakuError('script.run', 'RESULT_FILE', sprintf('script.run wrote its result to %s, which can\'t be read', $r['result_file']));
+            }
+
+            return json_decode($json, true, flags: \JSON_THROW_ON_ERROR);
         }
 
         return $r['result'] ?? null;

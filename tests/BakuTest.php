@@ -7,6 +7,7 @@ namespace Survos\Baku\Tests;
 use PHPUnit\Framework\TestCase;
 use Survos\Baku\Baku;
 use Survos\Baku\BakuError;
+use Survos\Baku\BakuSocket;
 
 final class BakuTest extends TestCase
 {
@@ -95,6 +96,41 @@ final class BakuTest extends TestCase
         self::assertSame([['shot' => '02a', 'frame' => 4]], $baku->script('s', 'return 1'));
     }
 
+    public function testScriptReadsAResultOverTheInlineLimitFromItsFile(): void
+    {
+        // Over Baku's inline limit, script.run leaves `result` null and names a JSON file instead.
+        $file = tempnam(sys_get_temp_dir(), 'baku-result-');
+        file_put_contents($file, '{"entities":[{"id":"char:ANN","objects":50}]}');
+        $answer = json_encode(['result' => null, 'result_file' => $file, 'summary' => ['elapsed_ms' => 9]]);
+        try {
+            $baku = new Baku(null, '/tmp', fn () => [0, $answer, '']);
+            self::assertSame(['entities' => [['id' => 'char:ANN', 'objects' => 50]]], $baku->script('s', 'return big'));
+            self::assertSame(['entities' => [['id' => 'char:ANN', 'objects' => 50]]], $baku->run('s', '/abs/p.js', '/abs', []));
+        } finally {
+            unlink($file);
+        }
+    }
+
+    public function testFramesOverTheInlineLimitComeBackFromTheFile(): void
+    {
+        $file = tempnam(sys_get_temp_dir(), 'baku-result-');
+        file_put_contents($file, '[{"path":"/abs/0001.jpg","render_ms":120}]');
+        try {
+            $baku = new Baku(null, '/tmp', fn () => [0, json_encode(['result' => null, 'result_file' => $file]), '']);
+            self::assertSame([['path' => '/abs/0001.jpg', 'render_ms' => 120]], $baku->renderFrames('s', [['frame' => 1, 'path' => '/abs/0001.jpg']], 70));
+        } finally {
+            unlink($file);
+        }
+    }
+
+    public function testAnUnreadableResultFileIsAnError(): void
+    {
+        $baku = new Baku(null, '/tmp', fn () => [0, '{"result":null,"result_file":"/nonexistent/baku-result.json"}', '']);
+        $this->expectException(BakuError::class);
+        $this->expectExceptionMessage('/nonexistent/baku-result.json');
+        $baku->script('s', 'return big');
+    }
+
     public function testErrorEnvelopeBecomesBakuError(): void
     {
         $baku = new Baku(null, '/tmp', fn () => [2, '{"error":{"code":"UNKNOWN_COMMAND","message":"Unknown command \'session.nonsense\'","fix_hint":"Did you mean: session.info","retryable":false},"ok":false}', '']);
@@ -131,6 +167,13 @@ final class BakuTest extends TestCase
         self::assertSame(['a', 'b'], array_map(fn ($r) => $r->session, $rows));
         self::assertTrue($rows[1]->isRunning());
         self::assertFalse($rows[1]->socket); // an injected runner means no socket
+    }
+
+    public function testUseSocketFalseIgnoresAHandedInSocket(): void
+    {
+        $socket = new BakuSocket(sys_get_temp_dir());
+        self::assertNull((new Baku(null, '/tmp', fn () => [0, '{}', ''], false, $socket))->socket());
+        self::assertSame($socket, (new Baku(null, '/tmp', fn () => [0, '{}', ''], true, $socket))->socket());
     }
 
     public function testNonJsonOutputIsAnError(): void
